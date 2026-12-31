@@ -1,0 +1,6 @@
+ephem
+PySide6
+QuantLib
+numpy
+pandas
+MetaTrader5; sys_platform == "win32"
