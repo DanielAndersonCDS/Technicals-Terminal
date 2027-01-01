@@ -4,7 +4,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QFont
 from PySide6.QtWidgets import *
 import time
 from PySide6.QtCore import QTimer
-import data, backtest, analysis, grace, live
+import data, backtest, analysis, grace, live, strategies, extra, trades, lab, experiments, bot
 
 THEMES={"dark":dict(bg="#000000",panel="#0d1014",line="#232932",text="#e6e8eb",dim="#8b93a1",accent="#ffa028"),
         "light":dict(bg="#ffffff",panel="#f4f5f7",line="#dde0e5",text="#12151a",dim="#667080",accent="#b35c00")}
@@ -100,20 +100,43 @@ class Main(QMainWindow):
         s.oos=Curve(); s.oos.setMinimumHeight(140); gv.addWidget(s.weights,3)
         gv.addWidget(QLabel("Test period equity, after the cost set in the Backtest tab")); gv.addWidget(s.oos,1)
         tabs.addTab(gp,"GRACE probability")
+        sp=QWidget(); sv=QVBoxLayout(sp)
+        note=QLabel("Ranked on the first 70% of closed bars, after spread and 2 bps. The last 30% shows what happened next. With this many strategies, the top rows can lead by luck. "
+            "Not included, as they need other data: pairs and arbitrage, factor, carry and macro, options, "
+            "order flow and execution, news, portfolio methods, and tree, deep or reinforcement learning models.")
+        note.setWordWrap(True); sv.addWidget(note)
+        s.strat=table(["Strategy","Family","Now","First 70% (ranked)","Last 30%","Max drawdown (last 30%)"]); sv.addWidget(s.strat); tabs.addTab(sp,"Strategies")
+        s.sizing=QComboBox(); s.sizing.addItems(strategies.SIZING); row_bt=bv.itemAt(0).layout(); row_bt.insertWidget(1,s.sizing)
+        row2=QHBoxLayout(); bv.insertLayout(1,row2); s.more=[QComboBox(),QComboBox()]; s.rule=QComboBox(); s.rule.addItems(extra.RULES)
+        for label,w in (("Combine with",s.more[0]),("and",s.more[1]),("Rule",s.rule)): row2.addWidget(QLabel(label)); row2.addWidget(w)
+        for w in s.more: w.addItem("None")
+        row2.addStretch()
+        s.period=extra.Period(); bv.insertWidget(2,s.period); s.tested=QLabel(); bv.insertWidget(3,s.tested)
+        s.chart=extra.Chart(); tabs.insertTab(1,s.chart,"Chart")
+        s.risk=extra.Risk(); tabs.addTab(s.risk,"Risk management")
+        s.drawn=None; s.drawn_at=0; tabs.currentChanged.connect(lambda *_:setattr(s,"drawn",None))
+        s.stops=QCheckBox("Use stop and target (settings from the Risk management tab)"); bv.insertWidget(2,s.stops)
+        lp=QWidget(); lv=QVBoxLayout(lp); export=QPushButton("Export all trades to CSV"); export.clicked.connect(s.export); lv.addWidget(export)
+        s.note=QLabel("Tick \"Use stop and target\" in Backtest, then run it. P/L is each trade's result as a share of the account at that time.")
+        s.note.setWordWrap(True); lv.addWidget(s.note); s.ledger=table(trades.COLUMNS); lv.addWidget(s.ledger)
+        s.ledger.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents); tabs.addTab(lp,"Trades"); s.log=[]
+        s.lab=lab.Lab(s,table,fill); tabs.addTab(s.lab,"Research lab"); s.log_risk=1
+        s.bot=bot.Bot(s); tabs.addTab(s.bot,"Bot")
         s.feed=s.engine=None; s.seen=0; s.base=None
         s.timer=QTimer(s); s.timer.setTimerType(Qt.PreciseTimer); s.timer.timeout.connect(s.pump); s.timer.start(10)
         s.apply()
     def toggle(s): s.mode="light" if s.mode=="dark" else "dark"; s.apply()
     def apply(s):
         t=THEMES[s.mode]; s.setStyleSheet(QSS.format(**t)); s.theme.setText("Bright mode" if s.mode=="dark" else "Dark mode")
-        for w in s.gauges+[s.curve,s.oos]: w.t=t; w.update()
+        for w in s.gauges+[s.curve,s.oos,s.chart.view]: w.t=t; w.update()
     def stop_live(s):
+        s.bot.stop()
         for thread in (s.engine,s.feed):
             if thread: thread.stop.set(); thread.join(5)
         s.feed=s.engine=None; s.seen=0
     def closeEvent(s,e): s.stop_live(); super().closeEvent(e)
     def clear_results(s):
-        s.d=s.base=None; s.curve.y=[]; s.oos.y=[]; s.stats.setRowCount(0); s.weights.setRowCount(0)
+        s.d=s.base=None; s.drawn=None; s.chart.d=s.risk.d=None; s.tested.setText(""); s.lab.clear(); s.log=[]; s.ledger.setRowCount(0); s.chart.redraw(); s.risk.refresh(); s.curve.y=[]; s.oos.y=[]; s.stats.setRowCount(0); s.weights.setRowCount(0)
         s.verdict.setText("Training…"); s.proof.setText(""); s.curve.update(); s.oos.update()
     def load(s):
         s.stop_live(); s.clear_results(); horizon=int(s.horizon.currentText())
@@ -129,6 +152,12 @@ class Main(QMainWindow):
     def pump(s):
         """Every 10 ms: show the price, and the newest calculation if there is one."""
         if not s.feed: return
+        s.bot.drain()
+        d=s.feed.d   # includes the forming candle; redraw at most 10 times a second
+        if d is not None and d is not s.drawn and time.time()-s.drawn_at>.1:
+            s.drawn=d; s.drawn_at=time.time()
+            if s.chart.isVisible(): s.chart.d=d; s.chart.redraw()
+            if s.risk.isVisible(): s.risk.update_data(d)
         if s.engine.seq!=s.seen:
             s.seen=s.engine.seq; s.show_result(*s.engine.result)
         error=s.feed.error or s.engine.error
@@ -139,6 +168,7 @@ class Main(QMainWindow):
                              +(f"  |  no price change for {idle:.0f}s" if idle>10 else ""))
     def show_result(s,base,r):
         new=base is not s.base; s.base=base; s.d=base["d"]
+        if new: s.bot.set_signals(base["signals"]); s.bot.on_bar(base)
         for gauge,res in zip(s.gauges,r["gauges"]):
             if gauge.res!=res: gauge.res=res; gauge.update()
         for t,key in ((s.osc,"osc"),(s.mas,"mas"),(s.full,"mt5"),(s.candles,"candles"),(s.stars,"stars")): fill(t,r[key])
@@ -151,9 +181,14 @@ class Main(QMainWindow):
                 +("" if edge else "&nbsp;&nbsp;<b>NO PROVEN EDGE</b>"))
             fill(s.weights,g["rows"])
     def show_model(s,base):
-        cur=s.strategy.currentText()
-        if [s.strategy.itemText(i) for i in range(s.strategy.count())]!=list(s.signals):
+        fill(s.strat,base["strategies"]); cur=s.strategy.currentText()
+        if [s.strategy.itemText(i) for i in range(s.strategy.count())]!=[n for n in s.signals if n!="Backtest combination"]:
             s.strategy.clear(); s.strategy.addItems(s.signals); s.strategy.setCurrentText(cur or "Summary vote")
+            names=[n for n,x in s.signals.items() if x is not None]
+            for box,first in ((s.more[0],"None"),(s.more[1],"None"),(s.chart.marks,"No arrows")):
+                old=box.currentText(); box.clear(); box.addItems([first]+names); box.setCurrentText(old)
+        s.chart.signals=s.signals; s.period.set_data(s.d.index)
+        if not s.feed: s.chart.d=s.d; s.chart.redraw(); s.risk.update_data(s.d)
         m=base["model"]
         if not m:
             s.verdict.setText("No probability"); s.proof.setText(base["error"]); s.weights.setRowCount(0); s.oos.y=[]; s.oos.update(); return
@@ -167,11 +202,43 @@ class Main(QMainWindow):
             f"{grace.TOP:.0%} of its gradient and keeps the rest in error memory.")
         signal=m["signal"]; eq,_=backtest.run(s.d.loc[signal.index],signal,s.cost.value(),s.short.isChecked())
         s.oos.y=eq.tolist(); s.oos.update()
+    def simulate(s,d,signal,a,b):
+        if not s.stops.isChecked():
+            return backtest.run(d,strategies.size(s.d,signal,s.sizing.currentText()).iloc[a:b],s.cost.value(),s.short.isChecked())
+        r=s.risk; eq,stats,s.log=trades.run(s.d,signal,a,b,s.cost.value(),s.short.isChecked(),r.mult.value(),r.reward.value(),r.risk.value())
+        fill(s.ledger,trades.rows(s.log[-500:])); s.log_risk=r.risk.value()
+        s.tested.setText(s.tested.text()+f". Stop {r.mult.value():g} x ATR, target {r.reward.value():g} x stop, risk {r.risk.value():g}% "
+                         "per trade. The sizing menu is not used.")
+        return eq,stats
+    def record(s,name,d,stats):
+        setup=dict(source=s.source.currentText(),symbol=s.symbol.text(),timeframe=s.tf.currentText(),signal=name,
+            combined_with=[b.currentText() for b in s.more],rule=s.rule.currentText(),cost_bps=s.cost.value(),short=s.short.isChecked(),
+            stops=s.stops.isChecked(),stop_atr=s.risk.mult.value(),target_r=s.risk.reward.value(),risk_pct=s.risk.risk.value(),
+            sizing=s.sizing.currentText())
+        s.tested.setText(s.tested.text()+". "+experiments.save(setup,d,stats))
+    def export(s):
+        if not s.log: s.status.setText("No trades to export"); return
+        path,_=QFileDialog.getSaveFileName(s,"Export trades","trades.csv","CSV (*.csv)")
+        if path: pd.DataFrame(s.log,columns=trades.COLUMNS).to_csv(path,index=False)
     def test(s):
         if s.d is None: s.status.setText("Load data first, then run the backtest"); return
-        name=s.strategy.currentText()
-        if name=="TrendFollow H1": eq,stats,_=backtest.trend_follow(s.d,s.short.isChecked())
-        else: eq,stats=backtest.run(s.d,s.signals[name],s.cost.value(),s.short.isChecked())
+        name=s.strategy.currentText(); a,b=s.period.bounds(); d=s.d.iloc[a:b]
+        if len(d)<30:
+            s.curve.y=[]; s.curve.update(); s.stats.setRowCount(0)
+            s.tested.setText(f"Only {len(d)} bars in that period. Pick a longer one (at least 30), or a smaller timeframe."); return
+        s.tested.setText(f"Tested {d.index[0]:%d/%m/%Y} to {d.index[-1]:%d/%m/%Y}, {len(d):,} bars")
+        s.log=[]; s.ledger.setRowCount(0)
+        extras=[b.currentText() for b in s.more if b.currentText()!="None"]
+        if extras:
+            if name=="TrendFollow H1": s.status.setText("TrendFollow H1 cannot be combined; pick another first signal"); return
+            signal=extra.combine([s.signals[n] for n in [name]+extras],s.rule.currentText())
+            eq,stats=s.simulate(d,signal,a,b)
+            s.signals["Backtest combination"]=signal
+            if s.chart.marks.findText("Backtest combination")<0: s.chart.marks.addItem("Backtest combination")
+            s.chart.redraw()
+        elif name=="TrendFollow H1": eq,stats,_=backtest.trend_follow(s.d.iloc[max(0,a-200):b],s.short.isChecked())
+        else: eq,stats=s.simulate(d,s.signals[name],a,b)
+        s.record(name,d,stats)
         s.curve.y=eq.tolist(); s.curve.update(); fill(s.stats,list(stats.items()))
 
 if __name__=="__main__":

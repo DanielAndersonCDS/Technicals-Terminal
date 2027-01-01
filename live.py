@@ -1,5 +1,5 @@
 """Background threads: Feed polls MT5 every 10 ms, Engine recalculates from the newest data."""
-import threading, time
+import queue, threading, time
 import numpy as np, pandas as pd
 import data, analysis
 
@@ -8,7 +8,7 @@ class Feed(threading.Thread):
     def __init__(s,symbol,tf,bars=20000,interval=.01,mt5=None):
         super().__init__(daemon=True)
         s.symbol,s.tf,s.bars,s.interval,s.mt5=symbol,tf,bars,interval,mt5
-        s.d=None; s.version=0; s.quote=None; s.rate=0; s.error=""; s.stop=threading.Event(); s.changed=time.time()
+        s.d=None; s.version=0; s.quote=None; s.rate=0; s.error=""; s.stop=threading.Event(); s.changed=time.time(); s.jobs=queue.Queue()
     def frame(s,count):
         rates=s.mt5.copy_rates_from_pos(s.symbol,getattr(s.mt5,"TIMEFRAME_"+data.TIMEFRAMES[s.tf]),0,count)
         if rates is None or len(rates)==0: raise RuntimeError(f"No bars for {s.symbol}: {s.mt5.last_error()}")
@@ -38,6 +38,7 @@ class Feed(threading.Thread):
                 try:
                     if not connected: s.connect(); connected=True
                     s.poll(); s.error=""; count+=1
+                    while not s.jobs.empty(): s.jobs.get()(s.mt5)
                 except Exception as e:
                     s.error=str(e); connected=False; s.stop.wait(1); continue
                 if time.time()-since>=1: s.rate=count/(time.time()-since); count,since=0,time.time()

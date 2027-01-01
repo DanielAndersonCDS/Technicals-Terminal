@@ -1,6 +1,6 @@
 """All calculation, no Qt. full() runs on load and on each new bar; tick() runs on every price change."""
 import numpy as np, pandas as pd
-import esoteric, grace
+import esoteric, grace, strategies
 from patterns import patterns
 from indicators import all_mt5
 from ratings import ratings, tally
@@ -25,12 +25,14 @@ def full(d,horizon=1,live=False):
     signals.update({n+" (held 1 bar)":hit.astype(int)*bias for n,(bias,hit) in patterns(d).items() if bias})
     signals.update({n:vo for n,(_,vo) in esoteric.signals(d).items()})
     closed=d.iloc[:-1] if live else d   # the forming bar would teach the model unfinished prices
+    table,extra=strategies.evaluate(closed)
+    signals.update({n:x.reindex(d.index,fill_value=0) for n,x in extra.items()})
     try:
         c_osc,c_mas=ratings(closed); model=grace.fit(votes(closed,c_osc,c_mas),closed.close,horizon); error=""
     except ValueError as e: model,error=None,str(e)
     whole=all_mt5(d); w=all_mt5(d.iloc[-WINDOW:])
     offsets={k:{n:whole[k][n].iloc[-1]-w[k][n].iloc[-1] for n in whole[k]} for k in CUMULATIVE}
-    return dict(d=d,signals=signals,model=model,error=error,offsets=offsets,live=live)
+    return dict(strategies=table,d=d,signals=signals,model=model,error=error,offsets=offsets,live=live)
 
 def tick(d,base):
     d=d.iloc[-WINDOW:]; osc,mas=ratings(d); out={}; groups=[]

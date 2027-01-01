@@ -1,11 +1,16 @@
 """Vectorised backtest. QuantLib has no backtest engine; it supplies the statistics and day count."""
 import numpy as np, pandas as pd, QuantLib as ql
 
+def cost_per_side(d,cost_bps):
+    """bps per unit of position change: the setting plus half the bar's spread, so a round trip pays the spread once."""
+    half=d["spread"]/d.close*5000 if "spread" in d else 0
+    return pd.Series(cost_bps+half,d.index)
+
 def run(d,signal,cost_bps=2.0,allow_short=True):
     """Signal on bar close, held from the next close-to-close return. 0 means flat."""
-    pos=signal.shift().fillna(0)
+    pos=signal.shift().fillna(0); cost=cost_per_side(d,cost_bps)
     if not allow_short: pos=pos.clip(lower=0)
-    ret=(pos*d.close.pct_change().fillna(0)-pos.diff().abs().fillna(0)*cost_bps/1e4)
+    ret=(pos*d.close.pct_change().fillna(0)-pos.diff().abs().fillna(0)*cost/1e4)
     equity=(1+ret).cumprod()
     date=lambda t:ql.Date(t.day,t.month,t.year)
     years=ql.Actual365Fixed().yearFraction(date(d.index[0]),date(d.index[-1]))
@@ -25,7 +30,7 @@ def run(d,signal,cost_bps=2.0,allow_short=True):
       "Buy and hold":f"{d.close.iloc[-1]/d.close.iloc[0]-1:.2%}"}
     # Same positions, randomly shifted in time: how often does the real timing do better?
     p=pos.to_numpy(); r=d.close.pct_change().fillna(0).to_numpy(); g=np.random.default_rng(0)
-    def total(q): return np.prod(1+q*r-np.abs(np.diff(q,prepend=0))*cost_bps/1e4)
+    def total(q): return np.prod(1+q*r-np.abs(np.diff(q,prepend=0))*cost.to_numpy()/1e4)
     real=total(p); beat=np.mean([real>total(np.roll(p,k)) for k in g.integers(1,len(p),500)])
     stats["Beats random timing"]=f"{beat:.0%} of 500 shifts"
     return equity,stats

@@ -65,3 +65,18 @@ def test_ui_live(monkeypatch):
     wait(ready); assert w.oos.y and w.osc.rowCount()==11 and "Higher" in w.verdict.text()
     w.test(); assert w.stats.rowCount()>0
     w.close(); assert w.feed is None
+
+def test_bot_runs_in_paper_mode_through_the_app(monkeypatch):
+    import sys
+    from PySide6.QtWidgets import QApplication
+    import app
+    m=FakeMT5(); m.account_info=lambda:types.SimpleNamespace(equity=540,margin_free=540,currency="USC")
+    m.positions_get=lambda **k:[]
+    monkeypatch.setitem(sys.modules,"MetaTrader5",m)
+    q=QApplication.instance() or QApplication([]); w=app.Main(); w.tf.setCurrentText("1H"); w.load()
+    def ready(f): return lambda:(q.processEvents(),f())[1]
+    wait(ready(lambda:w.base is not None))
+    for i,box in enumerate(w.bot.picks): box.setCurrentIndex(i+2)
+    w.bot.start(); assert w.bot.trader and not w.bot.trader.live
+    m.n+=1; wait(ready(lambda:"Majority" in w.bot.log.toPlainText() or "PAPER " in w.bot.log.toPlainText()))
+    w.load(); assert w.bot.trader is None; w.close()
